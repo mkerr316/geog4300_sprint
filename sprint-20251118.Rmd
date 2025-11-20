@@ -1,0 +1,293 @@
+---
+title: "Sprint"
+output: pdf_document
+date: "2025-11-18"
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE)
+library(tidyverse)
+library(sf)
+library(tmap)
+```
+
+## R Markdown
+
+This is an R Markdown document. Markdown is a simple formatting syntax for authoring HTML, PDF, and MS Word documents. For more details on using R Markdown see <http://rmarkdown.rstudio.com>.
+
+When you click the **Knit** button a document will be generated that includes both content as well as the output of any embedded R code chunks within the document. You can embed an R code chunk like this:
+
+```{r cars}
+summary(cars)
+```
+
+## Downloading Data
+
+### Historic UK Meteorological & Climate Data
+
+```{r download climate data}
+historic_station_met <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-10-21/historic_station_met.csv')
+
+station_meta <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-10-21/station_meta.csv')
+```
+
+### Scottish Munros
+
+```{r download munros data}
+scottish_munros <- readr::read_csv('https://raw.githubusercontent.com/rfordatascience/tidytuesday/main/data/2025/2025-08-19/scottish_munros.csv')
+```
+
+## Data Dictionary
+
+### `historic_station_met.csv`
+
+| variable | class     | description                                 |
+|:---------|:----------|:--------------------------------------------|
+| station  | character | Station ID; for binding with metadata.      |
+| year     | integer   | Year.                                       |
+| month    | integer   | Numeric month (1-12).                       |
+| tmax     | double    | Mean daily maximum temperature (Degrees C). |
+| tmin     | double    | Mean daily minimum temperature (Degrees C). |
+| af       | double    | Days of air frost.                          |
+| rain     | double    | Total rainfall (mm).                        |
+| sun      | double    | Total sunshine duration (hours).            |
+
+### `station_meta.csv`
+
+| variable     | class     | description                                    |
+|:-------------|:----------|:-----------------------------------------------|
+| station      | character | Station ID; for binding with measurement data. |
+| station_name | character | Station name.                                  |
+| opened       | integer   | Year in which station opened.                  |
+| lng          | double    | Decimal longitude.                             |
+| lat          | double    | Decimal latitude.                              |
+
+### `scottish_munros.csv`
+
+| variable | class | description |
+|:------------------|:------------------|:----------------------------------|
+| DoBIH_number | character | ID Number in the Database of British and Irish hills |
+| Name | character | Name of the Munro. |
+| Height_m | double | The height of the Munro in metres. |
+| Height_ft | double | The height of the Munro in feet. |
+| xcoord | double | x-coordinate of Munro, using British National Grid (OSGB36) projection which uses easting/northing in metres. |
+| ycoord | double | y-coordinate of Munro, using British National Grid (OSGB36) projection which uses easting/northing in metres. |
+| 1891 | character | Classification of the Munro in 1891. Either *Munro*, *Munro Top*, or `NA`. |
+| 1921 | character | Classification of the Munro in 1921. Either *Munro*, *Munro Top*, or `NA`. |
+| 1933 | character | Classification of the Munro in 1933. Either *Munro*, *Munro Top*, or `NA`. |
+| 1953 | character | Classification of the Munro in 1953. Either *Munro*, *Munro Top*, or `NA`. |
+| 1969 | character | Classification of the Munro in 1969. Either *Munro*, *Munro Top*, or `NA`. |
+| 1974 | character | Classification of the Munro in 1974. Either *Munro*, *Munro Top*, or `NA`. |
+| 1981 | character | Classification of the Munro in 1981. Either *Munro*, *Munro Top*, or `NA`. |
+| 1984 | character | Classification of the Munro in 1984. Either *Munro*, *Munro Top*, or `NA`. |
+| 1990 | character | Classification of the Munro in 1990. Either *Munro*, *Munro Top*, or `NA`. |
+| 1997 | character | Classification of the Munro in 1997. Either *Munro*, *Munro Top*, or `NA`. |
+| 2021 | character | Classification of the Munro in 2021. Either *Munro*, *Munro Top*, or `NA`. |
+| Comments | character | Free text field describing any changes to the data over time. |
+
+## Filtering Data
+
+```{r filter climate data}
+# list station data urls
+
+links <-
+  rvest::read_html(
+    "https://www.metoffice.gov.uk/research/climate/maps-and-data/historic-station-data"
+  ) |>
+  rvest::html_elements("a") |>
+  rvest::html_attr("href") |>
+  (\(x) x[grepl("stationdata", x)])()
+
+# function to read files from met office website
+read_met_office_fwf <- function(file) {
+  # read all lines of data
+  x <- readr::read_lines(file)
+
+  # get station name
+  station <- basename(file) |> stringr::str_remove_all("data.txt")
+
+  # focus on data
+  x <- x[which(grepl("yyyy", x)):length(x)]
+
+  # read data
+  data <-
+    readr::read_fwf(
+      I(x),
+      na = "---",
+      show_col_types = FALSE,
+      col_positions = readr::fwf_widths(c(7, 4, 8, 8, 8, 8, 8))
+    ) |>
+    janitor::row_to_names(1) |>
+    # lets not use most recent data
+    dplyr::filter(yyyy != "2025") |>
+    # drop units row
+    dplyr::slice_tail(n = -1) |>
+    # add station
+    dplyr::mutate(station = station, .before = 0) |>
+    dplyr::rename(
+      year = yyyy,
+      month = mm
+    )
+
+  # return
+  return(data)
+}
+
+# read all urls
+raw_data <- purrr::map(links, read_met_office_fwf, .progress = TRUE)
+
+# clean data
+historic_station_met <-
+  raw_data |>
+  dplyr::bind_rows() |>
+  dplyr::filter(month != "osed") |>
+  dplyr::mutate(
+    sun = stringr::str_remove_all(sun, "a|C| |\\*|\\#|---|\\||\\$"),
+    sun = ifelse(sun == "", NA, sun),
+    sun = as.numeric(sun)
+  ) |>
+  dplyr::mutate(
+    dplyr::across(c(tmax:rain), \(x) gsub("\\*|\\#", "", x) |> as.numeric()),
+    dplyr::across(c(year, month), as.integer)
+  )
+
+# get metadata
+station_meta <-
+  rvest::read_html(
+    "https://www.metoffice.gov.uk/research/climate/maps-and-data/historic-station-data"
+  ) |>
+  rvest::html_table() |>
+  purrr::pluck(1) |>
+  tidyr::separate_wider_delim(
+    Location,
+    delim = ", ",
+    names = c("lng", "lat")
+  ) |>
+  dplyr::mutate(
+    dplyr::across(c(lng, lat), as.numeric),
+    station = stringr::str_remove_all(
+      links,
+      "https://www.metoffice.gov.uk/pub/data/weather/uk/climate/stationdata/|data.txt"
+    )
+  ) |>
+  dplyr::select(station, station_name = Name, opened = Opened, lng, lat)
+
+```
+
+```{r cleaning munros data}
+
+raw_data <- read_csv("https://www.hills-database.co.uk/munrotab_v8.0.1.csv")
+
+scottish_munros <- raw_data |>
+  select(
+    `DoBIH Number`, Name,
+    `Height (m)`, `Height\n(ft)`, xcoord, ycoord,
+    `1891`:`2021`, Comments
+  ) |>
+  drop_na(`DoBIH Number`) |> 
+  rename(
+    Height_m = `Height (m)`,
+    Height_ft = `Height\n(ft)`,
+    DoBIH_number = `DoBIH Number`
+  ) |> 
+  mutate(
+    Comments = case_when(
+      Comments %in% c("See named worksheet", "See named worksheet for old mapping") ~ NA_character_,
+      TRUE ~ Comments
+    )
+  ) |> 
+  mutate(
+    across(`1891`:`2021`, ~case_when(
+      .x == "MUN" ~ "Munro",
+      .x == "TOP" ~ "Munro Top"
+    ))
+  )
+```
+
+## Questions
+
+### Which Munro is the most remote?
+
+#### Data Visualization
+
+```{r remote visualization}
+
+munro_maps <- scottish_munros %>%
+  filter(!is.na(xcoord) & !is.na(ycoord)) %>%
+  st_as_sf(coords = c("xcoord", "ycoord"), crs = 27700) %>%
+  st_transform(4326)
+
+  projection <- scottish_munros %>%
+    filter(!is.na(xcoord) & !is.na(ycoord)) %>%
+    st_as_sf(coords=c("xcoord","ycoord"), crs = 27700) %>%
+    st_transform(4326) %>%
+    st_coordinates()
+ 
+
+  munro_map_XY <- munro_maps %>%
+    cbind(projection)
+
+ 
+
+climate_map<-station_meta %>%
+filter(!is.na(lng) & !is.na(lat)) %>%
+    st_as_sf(coords = c("lng", "lat"), crs = 4326)
+
+#%>%  st_transform(27700)
+
+tmap_mode("view")
+
+
+tm_shape(munro_map_XY) +
+  tm_dots(col = "Height_m",  palette = "YlOrRd", size = 1, id = "Name") +
+  tm_shape(climate_map) + tm_dots(col = "red", shape = 24, size = 0.8, border.col = "black",id = "station_name",)
+
+munro_map_XY %>% arrange(desc(Y))
+
+munro_map_XY_distance <-munro_map_XY  %>% filter(Y>57.84735)
+
+climate_map %>% arrange(desc(lat))
+
+station_meta_distance <-station_meta %>% filter(lat>56.5)
+
+climate_map_distance<-station_meta_distance %>%
+  filter(!is.na(lng) & !is.na(lat)) %>%
+  st_as_sf(coords = c("lng", "lat"), crs = 4326) %>%
+  st_transform(27700)
+
+distances<-st_distance(munro_map_XY_distance,climate_map_distance)
+
+ 
+
+distance_df<-as.data.frame(distances)
+
+ 
+
+rownames(distance_df) <- munro_map_XY_distance$Name
+colnames(distance_df) <- station_meta_distance$station_name
+
+rowMeans(distance_df)
+
+# Conival = most remote
+
+#  Lerwick  station = most remote...
+
+met<-historic_station_met %>%filter(year>1995)
+
+met<-met%>%
+  group_by(station)%>%
+  summarise(mean=mean(tmax))
+
+```
+
+```{r remote}
+
+```
+
+### How many peaks currently listed as Munros have always been included on the list?
+
+### Which year saw the largest number of changes to the classification?
+
+### Which are the rainiest/coldest/sunniest/hottest months to visit the highest peak? Has that changed over time?
+
+### Were there any historic years that were particularly rainy/cold/sunny/hot on the peak?
