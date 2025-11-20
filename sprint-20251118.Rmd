@@ -237,10 +237,15 @@ filter(!is.na(lng) & !is.na(lat)) %>%
 
 tmap_mode("view")
 
-
 tm_shape(munro_map_XY) +
-  tm_dots(col = "Height_m",  palette = "YlOrRd", size = 1, id = "Name") +
-  tm_shape(climate_map) + tm_dots(col = "red", shape = 24, size = 0.8, border.col = "black",id = "station_name",)
+  tm_dots(fill = "Height_m", 
+          fill.scale = tm_scale_continuous(values = "brewer.yl_or_rd"),
+          size = 0.1,
+          popup.vars = c("Name", "Height_m")) + # Explicitly set popup vars
+tm_shape(climate_map) +
+  tm_dots(fill = "red", 
+          size = 0.1,
+          popup.vars = c("station_name"))
 
 munro_map_XY %>% arrange(desc(Y))
 
